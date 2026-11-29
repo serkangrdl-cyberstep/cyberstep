@@ -324,8 +324,8 @@ export default function Pricing() {
               <h3 className="font-bold">{en ? "Free tools stay free" : "Ücretsiz araçlar ücretsiz kalıyor"}</h3>
               <p className="text-sm text-muted-foreground mt-1.5">
                 {en
-                  ? "Domain scan, DMARC/SSL checks, dark web lookup, the SME risk assessment and KVKK tools are free."
-                  : "Alan adı taraması, DMARC/SSL kontrolü, dark web sorgulama, KOBİ risk değerlendirmesi ve KVKK araçları ücretsizdir."}
+                  ? "Domain security scan, DMARC and SSL checks and the subdomain scanner are free."
+                  : "Alan adı güvenlik taraması, DMARC ve SSL kontrolü ile alt alan adı tarayıcısı ücretsizdir."}
               </p>
               <div className="flex gap-3 mt-4 text-sm">
                 <Link href="/araclar" className="text-primary font-medium hover:underline">{en ? "All tools" : "Tüm araçlar"} →</Link>

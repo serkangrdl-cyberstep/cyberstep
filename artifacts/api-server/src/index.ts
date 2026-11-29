@@ -1200,6 +1200,201 @@ async function ensureVerificationColumns() {
   await db.execute(sql`ALTER TABLE IF EXISTS reports ADD COLUMN IF NOT EXISTS verification_duration_years INTEGER`);
 }
 
+/**
+ * TPRM, destek erişimi, kurumsal sözleşme ve lead tabloları/kolonları (başlangıçta, idempotent).
+ * Bunlar #166'da ISR kaldırılırken ensureIsrTables ile birlikte silinmişti; canlı veritabanında zaten vardı
+ * ama sıfırdan kurulan bir veritabanında eksik kalıyordu. drizzle şemasında olmayan tablolar (tprm_actions,
+ * tprm_evidence, tprm_consents, support_access_*) ve kolonlar yalnızca burada oluşturulur.
+ */
+async function ensureTprmAndCoreTables() {
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_questionnaire_links ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'initial'`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_questionnaire_links ADD COLUMN IF NOT EXISTS vendor_id INTEGER`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS supplier_contact_email TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS is_own BOOLEAN NOT NULL DEFAULT FALSE`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS last_verified_at TIMESTAMP`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS verification_note TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS verify_reminded_at TIMESTAMP`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS verification_evidence_type TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS verification_evidence_until TIMESTAMP`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS internal_dependencies TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS remediation_status TEXT NOT NULL DEFAULT 'none'`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS remediation_requested_at TIMESTAMP`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS remediation_done_at TIMESTAMP`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS score_before_remediation INTEGER`);
+  await db.execute(sql`ALTER TABLE IF EXISTS customers ADD COLUMN IF NOT EXISTS tprm_notify_emails TEXT`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS tprm_vendor_events (
+    id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL, kind TEXT NOT NULL, detail JSONB, created_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS tprm_vendor_events_vendor_idx ON tprm_vendor_events (vendor_id)`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS support_access_grants (
+    id SERIAL PRIMARY KEY, customer_id INTEGER NOT NULL, scope TEXT NOT NULL DEFAULT 'tprm_vendors',
+    requested_by_admin_id INTEGER, requested_by_label TEXT, reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending', requested_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    decided_at TIMESTAMP, expires_at TIMESTAMP)`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS support_access_grants_customer_idx ON support_access_grants (customer_id)`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS support_access_log (
+    id SERIAL PRIMARY KEY, grant_id INTEGER NOT NULL, actor TEXT NOT NULL, actor_label TEXT, action TEXT NOT NULL, at TIMESTAMP NOT NULL DEFAULT NOW())`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS support_access_log_grant_idx ON support_access_log (grant_id)`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS criticality TEXT NOT NULL DEFAULT 'standart'`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS risk_domains JSONB`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_questionnaire_responses ADD COLUMN IF NOT EXISTS subprocessors JSONB`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS tprm_evidence (
+    id SERIAL PRIMARY KEY, link_id INTEGER NOT NULL, kind TEXT NOT NULL, file_name TEXT NOT NULL, mime TEXT NOT NULL,
+    size INTEGER NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS tprm_evidence_link_idx ON tprm_evidence (link_id)`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS tprm_consents (
+    id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL, customer_email TEXT NOT NULL, scopes JSONB NOT NULL,
+    signer_name TEXT NOT NULL, signer_title TEXT, note TEXT, valid_from TIMESTAMP NOT NULL, valid_until TIMESTAMP NOT NULL,
+    doc_name TEXT NOT NULL, doc_mime TEXT NOT NULL, doc_data BYTEA NOT NULL, revoked_at TIMESTAMP, created_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS tprm_consents_vendor_idx ON tprm_consents (vendor_id)`);
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS tprm_actions (
+    id SERIAL PRIMARY KEY, vendor_id INTEGER NOT NULL, source_key TEXT NOT NULL DEFAULT 'manual', title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+    due_date TIMESTAMP NOT NULL, status TEXT NOT NULL DEFAULT 'open', supplier_note TEXT, supplier_done_at TIMESTAMP, closed_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW())`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS tprm_actions_vendor_idx ON tprm_actions (vendor_id)`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_actions ADD COLUMN IF NOT EXISTS closed_note TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS action_token TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS decision TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS decision_note TEXT`);
+  await db.execute(sql`ALTER TABLE IF EXISTS tprm_vendors ADD COLUMN IF NOT EXISTS decision_at TIMESTAMP`);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS enterprise_prospects (
+      id SERIAL PRIMARY KEY,
+      company_name VARCHAR(255) NOT NULL,
+      domain VARCHAR(255) NOT NULL,
+      sector VARCHAR(100),
+      employee_count VARCHAR(50),
+      city VARCHAR(100),
+      contact_name VARCHAR(255),
+      contact_title VARCHAR(100),
+      contact_email VARCHAR(255),
+      contact_phone VARCHAR(50),
+      linkedin_url VARCHAR(500),
+      source VARCHAR(50) DEFAULT 'manual',
+      assigned_to VARCHAR(100),
+      status VARCHAR(30) DEFAULT 'new',
+      notes TEXT,
+      lost_reason VARCHAR(255),
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      last_activity_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS enterprise_contracts (
+      id SERIAL PRIMARY KEY,
+      prospect_id INTEGER REFERENCES enterprise_prospects(id),
+      customer_id INTEGER,
+      contract_number VARCHAR(30) UNIQUE NOT NULL,
+      company_name VARCHAR(255) NOT NULL,
+      company_tax_id VARCHAR(50),
+      company_tax_office VARCHAR(100),
+      company_address TEXT,
+      billing_contact_name VARCHAR(255),
+      billing_contact_email VARCHAR(255),
+      contract_type VARCHAR(30) DEFAULT 'annual',
+      billing_cycle VARCHAR(20) DEFAULT 'annual',
+      payment_method VARCHAR(30) DEFAULT 'bank_transfer',
+      payment_terms INTEGER DEFAULT 30,
+      start_date DATE NOT NULL,
+      end_date DATE,
+      total_amount_tl DECIMAL(12,2),
+      discount_pct INTEGER DEFAULT 0,
+      discount_reason VARCHAR(255),
+      status VARCHAR(30) DEFAULT 'draft',
+      sent_at TIMESTAMP,
+      signed_at TIMESTAMP,
+      signed_by VARCHAR(255),
+      activated_at TIMESTAMP,
+      activated_by VARCHAR(100),
+      contract_pdf_path VARCHAR(500),
+      signed_pdf_path VARCHAR(500),
+      internal_notes TEXT,
+      created_by VARCHAR(100),
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS enterprise_contract_services (
+      id SERIAL PRIMARY KEY,
+      contract_id INTEGER REFERENCES enterprise_contracts(id),
+      service_slug VARCHAR(100) NOT NULL,
+      service_name VARCHAR(255) NOT NULL,
+      unit_price_tl DECIMAL(10,2) NOT NULL,
+      quantity INTEGER DEFAULT 1,
+      line_total_tl DECIMAL(10,2) NOT NULL,
+      is_active BOOLEAN DEFAULT false,
+      activated_at TIMESTAMP,
+      expires_at TIMESTAMP,
+      usage_limit INTEGER,
+      usage_count INTEGER DEFAULT 0,
+      notes VARCHAR(500),
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS enterprise_invoices (
+      id SERIAL PRIMARY KEY,
+      contract_id INTEGER REFERENCES enterprise_contracts(id),
+      customer_id INTEGER,
+      invoice_number VARCHAR(30) UNIQUE NOT NULL,
+      period_start DATE,
+      period_end DATE,
+      subtotal_tl DECIMAL(12,2),
+      vat_rate INTEGER DEFAULT 20,
+      vat_amount_tl DECIMAL(12,2),
+      total_tl DECIMAL(12,2),
+      due_date DATE,
+      paid_at TIMESTAMP,
+      paid_amount_tl DECIMAL(12,2),
+      status VARCHAR(20) DEFAULT 'pending',
+      pdf_path VARCHAR(500),
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS lead_scan_queue (
+      id SERIAL PRIMARY KEY,
+      domain VARCHAR(255) NOT NULL,
+      company_name VARCHAR(255),
+      source VARCHAR(50),
+      scan_status VARCHAR(20) DEFAULT 'pending',
+      domain_scan_data JSONB,
+      risk_score INTEGER,
+      risk_level VARCHAR(20),
+      critical_count INTEGER DEFAULT 0,
+      high_count INTEGER DEFAULT 0,
+      lead_score INTEGER,
+      lead_score_factors JSONB,
+      contacts JSONB,
+      imported_at TIMESTAMP,
+      imported_to_customer_id INTEGER,
+      skipped_reason VARCHAR(255),
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      scanned_at TIMESTAMP
+    )
+  `);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_scan_queue ADD COLUMN IF NOT EXISTS ai_score_status VARCHAR(20)`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_scan_queue ADD COLUMN IF NOT EXISTS ai_score_retry_count INTEGER DEFAULT 0`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_scan_queue ADD COLUMN IF NOT EXISTS ai_score_last_retry_at TIMESTAMP`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_enriching_started_at TIMESTAMPTZ`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_enriched_at TIMESTAMPTZ`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_detected BOOLEAN`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_provider VARCHAR(100)`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_confidence INTEGER`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_enrichment_attempts INTEGER NOT NULL DEFAULT 0`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS waf_enrichment_status VARCHAR(30)`);
+  await db.execute(sql`DO $$ BEGIN
+    IF to_regclass('lead_candidates') IS NOT NULL THEN
+      CREATE INDEX IF NOT EXISTS idx_lead_candidates_waf_pending ON lead_candidates (id) WHERE waf_enriched_at IS NULL AND waf_enrichment_status IS DISTINCT FROM 'unknown_timeout';
+    END IF;
+  END $$`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS enrichment_status VARCHAR(20) DEFAULT 'pending'`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS enrichment_method VARCHAR(50)`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS enrichment_confidence VARCHAR(10)`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS enrichment_attempted_at TIMESTAMPTZ`);
+  await db.execute(sql`ALTER TABLE IF EXISTS lead_candidates ADD COLUMN IF NOT EXISTS enrichment_completed_at TIMESTAMPTZ`);
+}
+
 async function ensureDomainScanLimitColumn() {
   await db.execute(sql`ALTER TABLE IF EXISTS customers ADD COLUMN IF NOT EXISTS domain_scan_limit INTEGER`);
   // TPRM paket özellikleri: Kurumsal paket özel anket soruları
@@ -1229,6 +1424,7 @@ async function startup() {
   await ensureAssessmentsColumns();
   await ensureQuestionsTable();
   await ensureTenantsTable();
+  await ensureTprmAndCoreTables();
   await ensureEmailTables();
   await maybeSeedPricingPlans();
   await maybeSeedQuestions();

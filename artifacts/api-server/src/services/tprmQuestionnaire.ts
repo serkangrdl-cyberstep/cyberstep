@@ -4,6 +4,7 @@ import { interpret, type Interpretation } from "./tprmInterpretation";
 import type { Subprocessor } from "./subprocessors";
 import { crosscheckAnswers, type Contradiction } from "./questionnaireCrosscheck";
 import { TPRM_QUESTIONS } from "./tprmQuestions";
+import { isCustomQuestionId } from "./tprmPlan";
 
 export interface VendorQuestionnaireSummary {
   status: "pending" | "completed" | "expired";
@@ -33,7 +34,9 @@ export async function loadVendorQuestionnaire(vendor: { questionnaireToken: stri
       selfScore: null, answers: [], contradictions: [], subprocessors: [], interpretation: null,
     };
   }
-  const raw = (resp.answers as Array<{ questionId: number; answer: "evet" | "kismen" | "hayir" }>) ?? [];
+  const all = (resp.answers as Array<{ questionId: number; answer: "evet" | "kismen" | "hayir"; text?: string }>) ?? [];
+  // Müşteriye özel sorular (Kurumsal) listede gösterilir; yorum ve tarama çapraz kontrolü yalnızca standart sorularla yapılır.
+  const raw = all.filter((a) => !isCustomQuestionId(a.questionId));
   const subprocessors = Array.isArray(resp.subprocessors) ? (resp.subprocessors as Subprocessor[]) : null;
   const textOf = new Map<number, string>(TPRM_QUESTIONS.map((q) => [q.id, q.text]));
   const scanId = vendor.lastScanData && typeof vendor.lastScanData === "object" && "scanId" in vendor.lastScanData
@@ -55,7 +58,7 @@ export async function loadVendorQuestionnaire(vendor: { questionnaireToken: stri
     contactName: resp.supplierContactName,
     contactEmail: resp.supplierContactEmail,
     selfScore: resp.selfScore,
-    answers: raw.map((a) => ({ questionId: a.questionId, text: textOf.get(a.questionId) ?? "", answer: a.answer })),
+    answers: all.map((a) => ({ questionId: a.questionId, text: textOf.get(a.questionId) ?? a.text ?? "", answer: a.answer })),
     contradictions,
     subprocessors: subprocessors ?? [],
     interpretation: interpret(raw, resp.selfScore, { scanScore: vendor.lastScanScore ?? null, contradictionCount: contradictions.length }),

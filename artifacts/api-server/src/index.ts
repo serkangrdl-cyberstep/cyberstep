@@ -1202,6 +1202,9 @@ async function ensureVerificationColumns() {
 
 async function ensureDomainScanLimitColumn() {
   await db.execute(sql`ALTER TABLE IF EXISTS customers ADD COLUMN IF NOT EXISTS domain_scan_limit INTEGER`);
+  // TPRM paket özellikleri: Kurumsal paket özel anket soruları
+  await db.execute(sql`ALTER TABLE IF EXISTS customers ADD COLUMN IF NOT EXISTS tprm_custom_questions JSONB`);
+  await db.execute(sql`ALTER TABLE IF EXISTS customers ADD COLUMN IF NOT EXISTS tprm_notify_emails TEXT`);
 }
 
 async function ensureBadgeAdvantagesTable() {

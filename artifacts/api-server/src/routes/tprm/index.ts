@@ -28,6 +28,7 @@ import { parseRiskDomains, effectiveCriticality } from "../../services/vendorInt
 import { describeReason, detectVendorAlert, shouldSendAlert, type AlertReason } from "../../lib/scoring/vendorAlerts";
 import { canonicalSector } from "../../lib/scoring/sectors";
 import { peekBenchmarkSnapshot, percentileInSector } from "../../services/sectorBenchmark";
+import { resolveTprmPlan, vendorLimitOf, hasFeature, featureLockedBody, entitlementsOf, parseCustomQuestions, buildCustomQuestions, isCustomQuestionId, CUSTOM_QUESTION_MAX, type TprmFeature, type TprmPlanId } from "../../services/tprmPlan";
 
 const router = Router();
 
@@ -209,7 +210,9 @@ router.get("/tprm/questionnaire/:token", async (req: Request, res: Response) => 
       supplierDomain: link.supplierDomain,
       supplierName: link.supplierName,
       expiresAt: link.expiresAt,
-      questions: questionsFor(await riskDomainsForToken(token, link.vendorId)),
+      questions: await questionsForToken(token, link.vendorId),
+      // Kanıt belgesi yükleme yalnızca müşterinin paketi iyileştirme takibini içeriyorsa açıktır.
+      evidenceEnabled: await evidenceEnabledForLink(token, link.vendorId),
       alreadyCompleted: !!existing,
       // İlk ankette tedarikçiye skor/risk/tarama bilgisi gösterilmez; yalnızca tamamlandığı bilgisi.
       existingResult: existing ? { completedAt: existing.completedAt } : null,
@@ -264,7 +267,8 @@ router.post("/tprm/questionnaire/:token/submit", async (req: Request, res: Respo
     }
 
     // Soru seti tedarikçinin risk alanlarına göre belirlenir; gönderilen cevaplar bu kümeyle birebir eşleşmeli.
-    const validIds = new Set(questionsFor(await riskDomainsForToken(token, link.vendorId)).map(q => q.id));
+    const questionSet = await questionsForToken(token, link.vendorId);
+    const validIds = new Set(questionSet.map(q => q.id));
     const answeredIds = new Set(answers.map(a => a.questionId));
     if (answers.length !== validIds.size || answeredIds.size !== validIds.size || ![...answeredIds].every(id => validIds.has(id))
         || !answers.every(a => a.answer === "evet" || a.answer === "kismen" || a.answer === "hayir")) {
@@ -285,12 +289,17 @@ router.post("/tprm/questionnaire/:token/submit", async (req: Request, res: Respo
     }
 
     // Beyan puanı (Evet=10 / Kısmen=5 / Hayır=0). Taramayla BİRLEŞTİRİLMEZ; doğrulanmamış beyan olarak saklanır.
+    // Müşteriye özel sorularda metin de saklanır (soru sonradan değişse/silinse de yanıt okunabilir kalır).
+    const textOfQ = new Map(questionSet.map(q => [q.id, q.text]));
     const scoredAnswers = answers.map(a => ({
       questionId: a.questionId,
       answer: a.answer,
       score: a.answer === "evet" ? 10 : a.answer === "kismen" ? 5 : 0,
+      ...(isCustomQuestionId(a.questionId) ? { text: textOfQ.get(a.questionId) ?? "" } : {}),
     }));
-    const selfScore = selfScoreOf(answers, answers.length);
+    // Beyan puanı yalnızca standart sorulardan hesaplanır: tedarikçiler arasında kıyaslanabilir kalsın.
+    const standardAnswers = answers.filter(a => !isCustomQuestionId(a.questionId));
+    const selfScore = selfScoreOf(standardAnswers, Math.max(1, standardAnswers.length));
 
     const [response] = await db.insert(tprmQuestionnaireResponseTable).values({
       linkId: link.id,
@@ -343,33 +352,63 @@ async function getSessionCustomerEmail(req: Request): Promise<string | null> {
   return customer?.email?.trim().toLowerCase() ?? null;
 }
 
-// ─── Paket limitleri ─────────────────────────────────────────────────────────
-// Fiyat sayfasıyla (cyberstep/src/pages/pricing.tsx) aynı tutulmalı.
-// Paket, admin panelinden müşteriye subscription_plan + status=active olarak atanır.
-export const TPRM_PLAN_LIMITS: Record<string, number> = {
-  tprm_baslangic: 25,
-  tprm_profesyonel: 100,
-  tprm_kurumsal: Number.POSITIVE_INFINITY,
-};
-const TPRM_FREE_LIMIT = Number(process.env["TPRM_FREE_VENDOR_LIMIT"] ?? 5);
-// Eski ücretli paketlerdeki (starter/pro/enterprise) aktif müşteriler kesintiye uğramasın
-const LEGACY_PAID_LIMIT = TPRM_PLAN_LIMITS["tprm_baslangic"]!;
+// ─── Paket limitleri ve özellik hakları ─────────────────────────────────────
+// Tek kaynak: services/tprmPlan.ts (fiyat sayfası ve panel aynı matrisi gösterir).
 
-/** Plan ve abonelik durumundan tedarikçi limiti (Infinity = sınırsız). */
+/** Plan ve abonelik durumundan tedarikçi limiti. */
 export function resolveVendorLimit(plan: string | null | undefined, status: string | null | undefined): { limit: number; plan: string | null } {
-  const active = status === "active" || status === "trial";
-  const p = plan ?? null;
-  if (active && p && TPRM_PLAN_LIMITS[p] !== undefined) return { limit: TPRM_PLAN_LIMITS[p]!, plan: p };
-  if (active && p && p !== "free") return { limit: LEGACY_PAID_LIMIT, plan: p };
-  return { limit: TPRM_FREE_LIMIT, plan: null };
+  const p = resolveTprmPlan(plan, status);
+  return { limit: vendorLimitOf(p), plan: p === "free" ? null : p };
+}
+
+/** Oturumdaki müşterinin geçerli TPRM paketi. */
+async function getPlan(req: Request): Promise<TprmPlanId> {
+  const customerId = getCustomerId(req);
+  if (!customerId) return "free";
+  const [c] = await db.select({ plan: customersTable.subscriptionPlan, status: customersTable.subscriptionStatus })
+    .from(customersTable).where(eq(customersTable.id, customerId)).limit(1);
+  return resolveTprmPlan(c?.plan, c?.status);
+}
+
+/** E-postası verilen müşterinin geçerli TPRM paketi (tedarikçi tarafı bağlantılar ve cron için). */
+async function planOfCustomerEmail(email: string): Promise<TprmPlanId> {
+  const [c] = await db.select({ plan: customersTable.subscriptionPlan, status: customersTable.subscriptionStatus })
+    .from(customersTable).where(eq(customersTable.email, email)).limit(1);
+  return resolveTprmPlan(c?.plan, c?.status);
 }
 
 async function getVendorLimit(req: Request): Promise<{ limit: number; plan: string | null }> {
-  const customerId = getCustomerId(req);
-  if (!customerId) return { limit: 0, plan: null };
-  const [c] = await db.select({ plan: customersTable.subscriptionPlan, status: customersTable.subscriptionStatus })
-    .from(customersTable).where(eq(customersTable.id, customerId)).limit(1);
-  return resolveVendorLimit(c?.plan, c?.status);
+  const p = await getPlan(req);
+  return { limit: vendorLimitOf(p), plan: p === "free" ? null : p };
+}
+
+/** Paket özelliği yoksa 403 döner ve false verir. */
+async function ensureFeature(req: Request, res: Response, feature: TprmFeature): Promise<boolean> {
+  if (hasFeature(await getPlan(req), feature)) return true;
+  res.status(403).json(featureLockedBody(feature));
+  return false;
+}
+
+/** Express ara katmanı: paket özelliği yoksa 403. */
+function requireFeature(feature: TprmFeature) {
+  return async (req: Request, res: Response, next: () => void) => {
+    try {
+      if (await ensureFeature(req, res, feature)) next();
+    } catch (err) {
+      logger.error({ err, feature }, "TPRM plan check error");
+      res.status(500).json({ error: "Paket bilgisi okunamadı" });
+    }
+  };
+}
+
+/** Tedarikçinin bağlı olduğu müşterinin anket soruları: paket uyarlamayı/özel soruları destekliyorsa uygulanır. */
+async function questionSetForVendor(vendor: { customerEmail: string; riskDomains: unknown } | null, fallbackDomains: ReturnType<typeof parseRiskDomains>): Promise<Array<{ id: number; category: string; text: string; weight: number }>> {
+  if (!vendor) return questionsFor(fallbackDomains);
+  const [c] = await db.select({ plan: customersTable.subscriptionPlan, status: customersTable.subscriptionStatus, custom: customersTable.tprmCustomQuestions })
+    .from(customersTable).where(eq(customersTable.email, vendor.customerEmail)).limit(1);
+  const plan = resolveTprmPlan(c?.plan, c?.status);
+  const base = questionsFor(hasFeature(plan, "tailoredQuestions") ? parseRiskDomains(vendor.riskDomains ?? null) : null);
+  return hasFeature(plan, "customQuestions") ? [...base, ...parseCustomQuestions(c?.custom)] : base;
 }
 
 async function countVendors(email: string): Promise<number> {
@@ -416,7 +455,7 @@ async function loadVendorSectors(domains: string[]): Promise<Map<string, string 
   return map;
 }
 
-async function withSectorContext(rows: VendorRow[]) {
+async function withSectorContext(rows: VendorRow[], benchmark = true) {
   const sectors = await loadVendorSectors([...new Set(rows.map(r => r.supplierDomain))]).catch(() => new Map<string, string | null>());
   const snap = peekBenchmarkSnapshot();
   return rows.map(r => {
@@ -425,13 +464,14 @@ async function withSectorContext(rows: VendorRow[]) {
     return {
       ...r,
       sector: c?.label ?? null,
-      sectorMedian: stats?.median ?? null,
-      sectorSampleSize: stats?.sampleSize ?? null,
+      // Sektör kıyaslaması (medyan, yüzdelik) Profesyonel ve üzeri paketlerde döner.
+      sectorMedian: benchmark ? stats?.median ?? null : null,
+      sectorSampleSize: benchmark ? stats?.sampleSize ?? null : null,
       // Yüzdelik yalnızca Skor v2 ile hesaplanmış skorlar için anlamlıdır.
-      sectorPercentile: stats && c && r.lastScanScore !== null && storedScoreVersion(r.lastScanData) === SCORE_V2_VERSION
+      sectorPercentile: benchmark && stats && c && r.lastScanScore !== null && storedScoreVersion(r.lastScanData) === SCORE_V2_VERSION
         ? percentileInSector(snap!, c.slug, r.lastScanScore)
         : null,
-      overallMedian: snap?.all.median ?? null,
+      overallMedian: benchmark ? snap?.all.median ?? null : null,
     };
   });
 }
@@ -439,17 +479,28 @@ async function withSectorContext(rows: VendorRow[]) {
 // ─── GET /api/tprm/vendors ────────────────────────────────────────────────────
 // Müşterinin tedarikçi listesi
 
-/** Anket bağlantısına ait tedarikçinin risk alanları (soru setini belirler). Bulunamazsa null = tüm sorular. */
-async function riskDomainsForToken(token: string, linkVendorId: number | null): Promise<ReturnType<typeof parseRiskDomains>> {
+/** Anket bağlantısına ait tedarikçi kaydı (soru setini ve paket haklarını belirler). */
+async function vendorForToken(token: string, linkVendorId: number | null) {
   const rows = linkVendorId
     ? await db.select().from(tprmVendorTable).where(eq(tprmVendorTable.id, linkVendorId)).limit(1)
     : await db.select().from(tprmVendorTable).where(eq(tprmVendorTable.questionnaireToken, token)).limit(1);
-  return parseRiskDomains(rows[0]?.riskDomains ?? null);
+  return rows[0] ?? null;
+}
+
+/** Tedarikçi bağlantısında kanıt yükleme: müşterinin paketi iyileştirme takibini içeriyorsa açık. */
+async function evidenceEnabledForLink(token: string, linkVendorId: number | null): Promise<boolean> {
+  const vendor = await vendorForToken(token, linkVendorId);
+  return vendor ? hasFeature(await planOfCustomerEmail(vendor.customerEmail), "remediation") : false;
+}
+
+/** Anket bağlantısının soru seti: risk alanları (Profesyonel+) ve özel sorular (Kurumsal) paket haklarına göre. */
+async function questionsForToken(token: string, linkVendorId: number | null) {
+  return questionSetForVendor(await vendorForToken(token, linkVendorId), null);
 }
 
 // ─── GET /api/tprm/fourth-parties ─────────────────────────────────────────────
 // Portföy genelinde dördüncü taraf yoğunlaşması (dışarıdan görünen e-posta/DNS/bulut/web hizmetleri).
-router.get("/tprm/fourth-parties", requireCustomer, async (req: Request, res: Response) => {
+router.get("/tprm/fourth-parties", requireCustomer, requireFeature("fourthParty"), async (req: Request, res: Response) => {
   try {
     const email = await getSessionCustomerEmail(req);
     if (!email) { res.status(401).json({ error: "Giriş yapmanız gerekiyor" }); return; }
@@ -479,7 +530,7 @@ router.get("/tprm/vendors", requireCustomer, async (req: Request, res: Response)
     const rows = await db.select().from(tprmVendorTable)
       .where(eq(tprmVendorTable.customerEmail, email))
       .orderBy(tprmVendorTable.addedAt);
-    res.json((await withSectorContext(rows)).map((v) => ({ ...v, verification: verificationOf(v.lastVerifiedAt, new Date(), v.verificationEvidenceUntil) })));
+    res.json((await withSectorContext(rows, hasFeature(await getPlan(req), "benchmark"))).map((v) => ({ ...v, verification: verificationOf(v.lastVerifiedAt, new Date(), v.verificationEvidenceUntil) })));
   } catch (err) {
     logger.error({ err }, "TPRM vendors list error");
     res.status(500).json({ error: "Liste yüklenemedi" });
@@ -499,6 +550,8 @@ router.get("/tprm/vendors/export.csv", requireCustomer, async (req: Request, res
     const email = await getSessionCustomerEmail(req);
     if (!email) { res.status(401).json({ error: "Giriş yapmanız gerekiyor" }); return; }
     const own = req.query["scope"] === "own";
+    // Kendi alan adı raporu her pakette açık; tedarikçi portföyü raporu Başlangıç ve üzeri.
+    if (!own && !(await ensureFeature(req, res, "portfolioReport"))) return;
     const rows = await db.select().from(tprmVendorTable)
       .where(and(eq(tprmVendorTable.customerEmail, email), eq(tprmVendorTable.isOwn, own)))
       .orderBy(tprmVendorTable.addedAt);
@@ -538,11 +591,13 @@ router.get("/tprm/vendors/report.pdf", requireCustomer, async (req: Request, res
       .from(customersTable).where(eq(customersTable.id, customerId)).limit(1);
 
     const own = req.query["scope"] === "own";
+    // Kendi alan adı raporu her pakette açık; tedarikçi portföyü raporu Başlangıç ve üzeri.
+    if (!own && !(await ensureFeature(req, res, "portfolioReport"))) return;
     const rows = await db.select().from(tprmVendorTable)
       .where(and(eq(tprmVendorTable.customerEmail, email), eq(tprmVendorTable.isOwn, own)))
       .orderBy(tprmVendorTable.addedAt);
     if (own && rows.length === 0) { res.status(404).json({ error: "Henüz kendi alan adı eklenmedi" }); return; }
-    const withCtx = await withSectorContext(rows);
+    const withCtx = await withSectorContext(rows, hasFeature(await getPlan(req), "benchmark"));
     // Fidye sızıntı sitesi duyuruları (taramada kaydedilen alan adı eşleşmeleri)
     const scanIdOf = (v: VendorRow) => storedScoreVersion(v.lastScanData) === SCORE_V2_VERSION ? (v.lastScanData as unknown as StoredScanData).scanId : null;
     const ransomScanIds = withCtx.map(scanIdOf).filter((x): x is number => typeof x === "number");
@@ -600,7 +655,7 @@ router.get("/tprm/vendors/report.pdf", requireCustomer, async (req: Request, res
 
 // ─── GET /api/tprm/vendors/:id/report.pdf ─────────────────────────────────────
 // Tedarikçi bazlı rapor: müşteri yalnızca kendi tedarikçisinin raporunu indirip ilgili tedarikçiye iletir.
-router.get("/tprm/vendors/:id/report.pdf", requireCustomer, async (req: Request, res: Response) => {
+router.get("/tprm/vendors/:id/report.pdf", requireCustomer, requireFeature("vendorReport"), async (req: Request, res: Response) => {
   const id = parseInt(req.params["id"] as string);
   if (!id) { res.status(400).json({ error: "Geçersiz id" }); return; }
   try {
@@ -622,8 +677,12 @@ router.get("/tprm/vendors/:id/report.pdf", requireCustomer, async (req: Request,
 router.get("/tprm/plan", requireCustomer, async (req: Request, res: Response) => {
   const email = await getSessionCustomerEmail(req);
   if (!email) { res.status(401).json({ error: "Giriş yapmanız gerekiyor" }); return; }
-  const { limit, plan } = await getVendorLimit(req);
-  res.json({ plan, limit: Number.isFinite(limit) ? limit : null, used: await countVendors(email) });
+  const ent = entitlementsOf(await getPlan(req));
+  res.json({
+    plan: ent.plan === "free" ? null : ent.plan, planLabel: ent.planLabel,
+    limit: Number.isFinite(ent.vendorLimit) ? ent.vendorLimit : null, used: await countVendors(email),
+    notifyLimit: ent.notifyLimit, features: ent.features,
+  });
 });
 
 // ─── POST /api/tprm/vendors ───────────────────────────────────────────────────
@@ -774,7 +833,7 @@ function queueVendorScan(vendorId: number, domain: string): void {
 
 export const BULK_MAX_ROWS = 500;
 
-router.post("/tprm/vendors/bulk", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/bulk", requireCustomer, requireFeature("bulkUpload"), async (req: Request, res: Response) => {
   const rows = (req.body as { rows?: unknown })?.rows;
   if (!Array.isArray(rows) || rows.length === 0) {
     res.status(400).json({ error: "rows dizisi zorunlu" });
@@ -873,7 +932,7 @@ router.patch("/tprm/vendors/:id/risk-domains", requireCustomer, async (req: Requ
 });
 
 // POST /api/tprm/vendors/:id/verify — yıllık doğrulamayı işaretle (müşteri kendi kanıtına dayanarak; CyberStep doğrulamayı yapmaz, kaydı tutar)
-router.post("/tprm/vendors/:id/verify", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/:id/verify", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   const id = parseInt(req.params["id"] as string);
   try {
     const vendor = await getOwnedVendor(req, id);
@@ -986,7 +1045,7 @@ router.get("/tprm/vendors/:id/questionnaire", requireCustomer, async (req: Reque
 // ─── POST /api/tprm/vendors/:id/send-questionnaire ────────────────────────────
 // Tedarikçiye anket linki oluştur ve kaydet
 
-router.post("/tprm/vendors/:id/send-questionnaire", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/:id/send-questionnaire", requireCustomer, requireFeature("questionnaire"), async (req: Request, res: Response) => {
   const id = parseInt(req.params["id"] as string);
   const { companyName, companySector } = req.body as { companyName?: string; companySector?: string };
 
@@ -1080,7 +1139,11 @@ async function loadCustomer(req: Request) {
 router.get("/tprm/settings", requireCustomer, async (req: Request, res: Response) => {
   const c = await loadCustomer(req);
   if (!c) { res.status(401).json({ error: "Giriş yapmanız gerekiyor" }); return; }
-  res.json({ notifyEmails: parseEmails(c.tprmNotifyEmails), accountEmail: c.email, emailConfigured: isEmailConfigured() });
+  const ent = entitlementsOf(resolveTprmPlan(c.subscriptionPlan, c.subscriptionStatus));
+  res.json({
+    notifyEmails: parseEmails(c.tprmNotifyEmails), accountEmail: c.email, emailConfigured: isEmailConfigured(), notifyLimit: ent.notifyLimit,
+    customQuestions: parseCustomQuestions(c.tprmCustomQuestions), customQuestionMax: CUSTOM_QUESTION_MAX,
+  });
 });
 
 router.put("/tprm/settings", requireCustomer, async (req: Request, res: Response) => {
@@ -1088,13 +1151,27 @@ router.put("/tprm/settings", requireCustomer, async (req: Request, res: Response
   if (!c) { res.status(401).json({ error: "Giriş yapmanız gerekiyor" }); return; }
   const raw = (req.body as { notifyEmails?: unknown })?.notifyEmails;
   const list = parseEmails(Array.isArray(raw) ? raw.join(",") : typeof raw === "string" ? raw : "");
-  if (list.length > 10) { res.status(400).json({ error: "En fazla 10 kişi tanımlanabilir" }); return; }
+  const ent = entitlementsOf(resolveTprmPlan(c.subscriptionPlan, c.subscriptionStatus));
+  if (list.length > ent.notifyLimit) {
+    res.status(400).json({ error: `${ent.planLabel} paketinde en fazla ${ent.notifyLimit} bildirim kişisi tanımlanabilir`, code: "NOTIFY_LIMIT", limit: ent.notifyLimit });
+    return;
+  }
   await db.update(customersTable).set({ tprmNotifyEmails: list.join(",") || null }).where(eq(customersTable.id, c.id));
   res.json({ notifyEmails: list });
 });
 
+// PUT /api/tprm/custom-questions — ankete müşteriye özel sorular (Kurumsal)
+router.put("/tprm/custom-questions", requireCustomer, requireFeature("customQuestions"), async (req: Request, res: Response) => {
+  const c = await loadCustomer(req);
+  if (!c) { res.status(401).json({ error: "Giriş yapmanız gerekiyor" }); return; }
+  const built = buildCustomQuestions((req.body as { questions?: unknown })?.questions, parseCustomQuestions(c.tprmCustomQuestions));
+  if (!built.ok) { res.status(400).json({ error: built.error }); return; }
+  await db.update(customersTable).set({ tprmCustomQuestions: built.value.map(q => ({ id: q.id, text: q.text })) }).where(eq(customersTable.id, c.id));
+  res.json({ customQuestions: built.value });
+});
+
 // POST /api/tprm/vendors/:id/supplier-link — tedarikçiye iletilecek yeniden değerlendirme bağlantısı
-router.post("/tprm/vendors/:id/supplier-link", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/:id/supplier-link", requireCustomer, requireFeature("vendorReport"), async (req: Request, res: Response) => {
   const id = parseInt(req.params["id"] as string);
   const vendor = id ? await getOwnedVendor(req, id) : null;
   const c = await loadCustomer(req);
@@ -1104,7 +1181,7 @@ router.post("/tprm/vendors/:id/supplier-link", requireCustomer, async (req: Requ
 });
 
 // POST /api/tprm/vendors/:id/send-to-supplier — rapor + anket sonucu + yeniden değerlendirme bağlantısı e-postayla (SMTP aktifse)
-router.post("/tprm/vendors/:id/send-to-supplier", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/:id/send-to-supplier", requireCustomer, requireFeature("vendorReport"), async (req: Request, res: Response) => {
   if (!isEmailConfigured()) {
     res.status(503).json({ error: "E-posta servisi henüz aktif değil", code: "EMAIL_NOT_CONFIGURED" });
     return;
@@ -1208,7 +1285,7 @@ router.get("/tprm/vendors/:id/findings", requireCustomer, async (req: Request, r
         sslLabsGrade: extra?.sslLabsGrade ?? null,
         sslLabsError: extra?.sslLabsError ?? null,
         sslLabsPending: extra?.sslLabsPending ?? false,
-        fourthParties: extra?.fourthParties ?? null,
+        fourthParties: hasFeature(await getPlan(req), "fourthParty") ? extra?.fourthParties ?? null : null,
         danglingCnames: extra?.danglingCnames ?? [],
         hudsonRock: extra?.hudsonRock ?? null,
         ransomLook: { domainHits, nameHits },
@@ -1249,7 +1326,30 @@ export async function runVendorRescanCron(): Promise<void> {
       )
     );
 
-  logger.info({ count: vendors.length }, "TPRM vendors to rescan");
+  // Kurumsal paket: kritik tedarikçiler her gece taranır (taze tarama olsa da yeni tarama zorlanır).
+  const dayAgo = new Date(Date.now() - 20 * 60 * 60 * 1000);
+  const criticalCandidates = await db.select().from(tprmVendorTable)
+    .where(and(
+      eq(tprmVendorTable.monitoringActive, true),
+      eq(tprmVendorTable.criticality, "kritik"),
+      eq(tprmVendorTable.isOwn, false),
+      lte(tprmVendorTable.lastScanAt, dayAgo),
+    ));
+  const planCache = new Map<string, TprmPlanId>();
+  const planFor = async (email: string) => {
+    if (!planCache.has(email)) planCache.set(email, await planOfCustomerEmail(email).catch(() => "free" as const));
+    return planCache.get(email)!;
+  };
+  const queued = new Set(vendors.map(v => v.id));
+  const dailyIds = new Set<number>();
+  for (const v of criticalCandidates) {
+    if (queued.has(v.id) || !hasFeature(await planFor(v.customerEmail), "dailyCritical")) continue;
+    vendors.push(v);
+    queued.add(v.id);
+    dailyIds.add(v.id);
+  }
+
+  logger.info({ count: vendors.length, dailyCritical: dailyIds.size }, "TPRM vendors to rescan");
 
   const { sendMail } = await import("../../services/email");
 
@@ -1259,7 +1359,7 @@ export async function runVendorRescanCron(): Promise<void> {
   for (const vendor of vendors) {
     try {
       // Keşif hattı bu domaini son 7 günde taradıysa yeniden taramaya gerek yok.
-      const result = await getSupplierScore(vendor.supplierDomain);
+      const result = await getSupplierScore(vendor.supplierDomain, { force: dailyIds.has(vendor.id) });
       if (!result) { await markScanFailed(vendor); continue; }
 
       const score = result.score.score;
@@ -1332,6 +1432,7 @@ router.post("/tprm/questionnaire/:token/evidence", async (req: Request, res: Res
     const token = req.params["token"] as string;
     const [link] = await db.select().from(tprmQuestionnaireLinkTable).where(eq(tprmQuestionnaireLinkTable.token, token));
     if (!link || new Date() > link.expiresAt) { res.status(404).json({ error: "Geçersiz veya süresi dolmuş bağlantı" }); return; }
+    if (!(await evidenceEnabledForLink(token, link.vendorId))) { res.status(403).json({ error: "Bu değerlendirmede belge yükleme açık değil", code: "PLAN_FEATURE" }); return; }
     const v = validateEvidence(req.body);
     if (!v.ok) { res.status(400).json({ error: v.error }); return; }
     const cnt = rowsOf(await db.execute(sql`SELECT COUNT(*)::int AS n FROM tprm_evidence WHERE link_id = ${link.id}`))[0]?.["n"] as number;
@@ -1345,7 +1446,7 @@ router.post("/tprm/questionnaire/:token/evidence", async (req: Request, res: Res
   }
 });
 
-router.get("/tprm/vendors/:id/evidence", requireCustomer, async (req: Request, res: Response) => {
+router.get("/tprm/vendors/:id/evidence", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor) { res.status(404).json({ error: "Bulunamadı" }); return; }
@@ -1359,7 +1460,7 @@ router.get("/tprm/vendors/:id/evidence", requireCustomer, async (req: Request, r
   }
 });
 
-router.get("/tprm/vendors/:id/evidence/:eid/download", requireCustomer, async (req: Request, res: Response) => {
+router.get("/tprm/vendors/:id/evidence/:eid/download", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor?.questionnaireToken) { res.status(404).json({ error: "Bulunamadı" }); return; }
@@ -1456,7 +1557,7 @@ router.get("/tprm/vendors/:id/consents/:cid/download", requireCustomer, async (r
 // Müşteri: öneriyi düzenleyip onaylar, tedarikçiye paylaşım bağlantısı verir, kapanışı doğrular, karar kaydeder.
 // Tedarikçi: bağlantıdan maddeleri görür, "tamamladım" der. E-posta bildirimi yok (servis hazır olunca eklenecek).
 
-router.get("/tprm/vendors/:id/actions", requireCustomer, async (req: Request, res: Response) => {
+router.get("/tprm/vendors/:id/actions", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor) { res.status(404).json({ error: "Bulunamadı" }); return; }
@@ -1488,7 +1589,7 @@ router.get("/tprm/vendors/:id/actions", requireCustomer, async (req: Request, re
   }
 });
 
-router.post("/tprm/vendors/:id/actions", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/:id/actions", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor) { res.status(404).json({ error: "Bulunamadı" }); return; }
@@ -1509,7 +1610,7 @@ router.post("/tprm/vendors/:id/actions", requireCustomer, async (req: Request, r
   }
 });
 
-router.patch("/tprm/vendors/:id/actions/:aid", requireCustomer, async (req: Request, res: Response) => {
+router.patch("/tprm/vendors/:id/actions/:aid", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor) { res.status(404).json({ error: "Bulunamadı" }); return; }
@@ -1531,7 +1632,7 @@ router.patch("/tprm/vendors/:id/actions/:aid", requireCustomer, async (req: Requ
   }
 });
 
-router.post("/tprm/vendors/:id/actions-share", requireCustomer, async (req: Request, res: Response) => {
+router.post("/tprm/vendors/:id/actions-share", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor) { res.status(404).json({ error: "Bulunamadı" }); return; }
@@ -1545,7 +1646,7 @@ router.post("/tprm/vendors/:id/actions-share", requireCustomer, async (req: Requ
   }
 });
 
-router.put("/tprm/vendors/:id/decision", requireCustomer, async (req: Request, res: Response) => {
+router.put("/tprm/vendors/:id/decision", requireCustomer, requireFeature("remediation"), async (req: Request, res: Response) => {
   try {
     const vendor = await getOwnedVendor(req, parseInt(req.params["id"] as string));
     if (!vendor) { res.status(404).json({ error: "Bulunamadı" }); return; }

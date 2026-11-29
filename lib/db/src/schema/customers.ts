@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, boolean, varchar, integer } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, timestamp, boolean, varchar, integer, jsonb } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -10,6 +10,8 @@ export const customersTable = pgTable("customers", {
   companyName: text("company_name"),
   // TPRM bildirim kişileri (virgülle ayrılmış e-postalar); boşsa hesap e-postası kullanılır
   tprmNotifyEmails: text("tprm_notify_emails"),
+  // TPRM anketine eklenen müşteriye özel sorular (Kurumsal paket): [{ id, text }]
+  tprmCustomQuestions: jsonb("tprm_custom_questions").$type<Array<{ id: number; text: string }>>(),
   totpSecret: text("totp_secret"),
   totpEnabled: boolean("totp_enabled").notNull().default(false),
   subscriptionPlan: text("subscription_plan"),

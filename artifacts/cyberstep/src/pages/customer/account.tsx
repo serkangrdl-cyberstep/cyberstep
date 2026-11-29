@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "wouter";
 import { TprmNav } from "@/components/tprm-nav";
+import { useHasFeature } from "@/lib/tprm-plan";
 import { isArchived } from "@/lib/archived-routes";
 import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 import {
@@ -528,6 +529,7 @@ interface DashVendor {
 }
 
 function TprmDashboardTab() {
+  const canPortfolio = useHasFeature("portfolioReport");
   const { data, isLoading } = useQuery<DashVendor[]>({
     queryKey: ["tprm-vendors-dashboard"],
     queryFn: () => fetch("/api/tprm/vendors", { credentials: "include" }).then(r => r.json()),
@@ -576,7 +578,9 @@ function TprmDashboardTab() {
       <div className="flex flex-wrap gap-2">
         <Link href="/hesabim/tedarikci-portfoyu"><Button variant="outline" className="border-slate-600 text-slate-200">Tedarikçileri Yönet</Button></Link>
         <Link href="/raporlarim"><Button variant="outline" className="border-slate-600 text-slate-200">Raporlar</Button></Link>
-        <a href="/api/tprm/vendors/report.pdf"><Button className="bg-emerald-600 hover:bg-emerald-700 text-white">Yönetim Raporunu İndir (PDF)</Button></a>
+        {canPortfolio
+          ? <a href="/api/tprm/vendors/report.pdf"><Button className="bg-emerald-600 hover:bg-emerald-700 text-white">Yönetim Raporunu İndir (PDF)</Button></a>
+          : <Link href="/fiyatlar"><Button variant="outline" className="border-slate-600 text-slate-200">Yönetim raporu: Başlangıç paketinden itibaren</Button></Link>}
       </div>
     </div>
   );

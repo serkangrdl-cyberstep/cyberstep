@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { usePageMeta } from "@/hooks/use-page-meta";
 import { useRequireCustomer } from "@/hooks/use-customer";
 import { TprmNav } from "@/components/tprm-nav";
+import { useHasFeature, PlanLockNote } from "@/lib/tprm-plan";
 
 interface Vendor {
   id: number;
@@ -24,6 +25,8 @@ export default function CustomerReports() {
   usePageMeta({ title: "Raporlar", description: "Tedarikçi risk raporları", noIndex: true });
   const { data: customer } = useRequireCustomer();
   const [busyId, setBusyId] = useState<number | null>(null);
+  const canPortfolio = useHasFeature("portfolioReport");
+  const canVendor = useHasFeature("vendorReport");
 
   const { data, isLoading } = useQuery<Vendor[]>({
     queryKey: ["customer-tprm-vendors"],
@@ -63,16 +66,21 @@ export default function CustomerReports() {
               <p className="text-white font-medium">Yönetim Kurulu / Üst Yönetim TPRM Raporu</p>
               <p className="text-xs text-slate-400 mt-1">Portföyün risk özeti, tedarikçi listesi, anket (beyan) ve düzeltme durumu, kritik bulgular, mevzuat bağlamı.</p>
             </div>
-            <a href="/api/tprm/vendors/report.pdf">
-              <Button className="bg-emerald-600 hover:bg-emerald-700 text-white gap-2 shrink-0" disabled={vendors.length === 0}>
-                <Download className="h-4 w-4" /> PDF İndir
-              </Button>
-            </a>
+            {canPortfolio ? (
+              <a href="/api/tprm/vendors/report.pdf">
+                <Button className="bg-emerald-600 hover:bg-emerald-700 text-white gap-2 shrink-0" disabled={vendors.length === 0}>
+                  <Download className="h-4 w-4" /> PDF İndir
+                </Button>
+              </a>
+            ) : (
+              <PlanLockNote feature="portfolioReport" className="max-w-xs" />
+            )}
           </CardContent>
         </Card>
 
         <div className="space-y-3">
           <h2 className="text-white font-medium">Tedarikçi Raporları ({vendors.length})</h2>
+          {!canVendor && <PlanLockNote feature="vendorReport">Tedarikçiye iletebileceğiniz tedarikçi bazında PDF raporu</PlanLockNote>}
           {isLoading && <div className="text-center py-10 text-slate-500">Yükleniyor...</div>}
           {!isLoading && vendors.length === 0 && (
             <Card className="bg-slate-900 border-slate-700"><CardContent className="p-10 text-center">
@@ -92,9 +100,9 @@ export default function CustomerReports() {
                     {v.remediationStatus === "rescanned" ? " · Yeniden tarandı, kontrol bekliyor" : v.remediationStatus === "requested" ? " · Yeni tarama sürüyor" : ""}
                   </p>
                 </div>
-                <Button size="sm" variant="outline" className="gap-1.5 shrink-0 border-slate-600 text-slate-200" disabled={v.lastScanScore === null || busyId === v.id} onClick={() => downloadVendor(v)}>
+                {canVendor && <Button size="sm" variant="outline" className="gap-1.5 shrink-0 border-slate-600 text-slate-200" disabled={v.lastScanScore === null || busyId === v.id} onClick={() => downloadVendor(v)}>
                   <FileText className="h-3.5 w-3.5" /> {busyId === v.id ? "İndiriliyor..." : "PDF"}
-                </Button>
+                </Button>}
               </CardContent>
             </Card>
           ))}

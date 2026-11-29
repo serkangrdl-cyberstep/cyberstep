@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SupportAccessBanner } from "@/components/support-access-banner";
 import { VendorActionPlan } from "@/components/vendor-action-plan";
 import { VendorConsentPanel } from "@/components/vendor-consent-panel";
@@ -8,7 +8,7 @@ import {
   Building2, Plus, Trash2, RefreshCw, Globe, Shield, AlertTriangle,
   CheckCircle2, Clock, Loader2, ClipboardList, Copy, CheckCheck,
   TrendingDown, TrendingUp, Minus, ChevronDown, ChevronUp, ExternalLink,
-  Upload, Download, FileText, BadgeCheck } from "lucide-react";
+  Upload, Download, FileText, BadgeCheck, Lock } from "lucide-react";
 import { VendorFindingsDialog } from "@/components/vendor-findings-dialog";
 import { parseVendorCsv, VENDOR_CSV_TEMPLATE, type VendorCsvRow } from "@/lib/vendor-csv";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,6 +21,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { useToast } from "@/hooks/use-toast";
 import { useRequireCustomer } from "@/hooks/use-customer";
 import { TprmNav } from "@/components/tprm-nav";
+import { useTprmPlan, useHasFeature, PlanGate, PlanLockNote, FEATURE_PLAN_LABEL, type TprmFeature } from "@/lib/tprm-plan";
 
 const INTAKE: Array<{ key: string; label: string; question: string }> = [
   { key: "data", label: "Veri", question: "Müşteri, çalışan veya gizli iş verinize erişiyor mu?" },
@@ -250,6 +251,7 @@ const EVENT_LABEL: Record<string, string> = {
 };
 
 function VendorSupplierActions({ vendor }: { vendor: Vendor }) {
+  const canShare = useHasFeature("vendorReport");
   const { toast } = useToast();
   const qc = useQueryClient();
   const [showLog, setShowLog] = useState(false);
@@ -294,6 +296,13 @@ function VendorSupplierActions({ vendor }: { vendor: Vendor }) {
 
   if (vendor.lastScanScore === null && vendor.questionnaireStatus === "none") return null;
   const emailOn = !!settings?.emailConfigured;
+  if (!canShare) {
+    return (
+      <PlanLockNote feature="vendorReport">
+        Tedarikçi bazında rapor, tedarikçiye gönderim ve yeniden değerlendirme bağlantısı
+      </PlanLockNote>
+    );
+  }
 
   return (
     <div className="space-y-2">
@@ -342,7 +351,7 @@ function NotifySettingsButton() {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
-  const { data } = useQuery<{ notifyEmails: string[]; accountEmail: string; emailConfigured: boolean }>({
+  const { data } = useQuery<{ notifyEmails: string[]; accountEmail: string; emailConfigured: boolean; notifyLimit?: number }>({
     queryKey: ["tprm-settings"],
     queryFn: () => fetch("/api/tprm/settings", { credentials: "include" }).then(r => r.json()),
   });
@@ -366,8 +375,59 @@ function NotifySettingsButton() {
           <p className="text-sm text-muted-foreground">
             Bir tedarikçi düzeltmeleri tamamlayıp yeni tarama yapıldığında bu adreslere bilgi gider. Boşsa hesap e-postanız ({data?.accountEmail}) kullanılır. Virgülle ayırın.
           </p>
+          {data?.notifyLimit != null && (
+            <p className="text-xs text-muted-foreground">
+              Paketinizde en fazla {data.notifyLimit} kişi tanımlanabilir · <a href="/fiyatlar" className="text-primary hover:underline">Paketler</a>
+            </p>
+          )}
           <Input value={text} onChange={e => setText(e.target.value)} placeholder="ad@sirket.com, ciso@sirket.com" />
           {!data?.emailConfigured && <p className="text-xs text-muted-foreground">E-posta servisi aktif olunca bildirimler e-postayla gönderilir; o zamana kadar panelde görünür.</p>}
+          <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending}>Kaydet</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** Kurumsal paket: ankete eklenen müşteriye özel sorular (her satır bir soru). */
+function CustomQuestionsButton() {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const { data } = useQuery<{ customQuestions?: Array<{ id: number; text: string }>; customQuestionMax?: number }>({
+    queryKey: ["tprm-settings"],
+    queryFn: () => fetch("/api/tprm/settings", { credentials: "include" }).then(r => r.json()),
+  });
+  const max = data?.customQuestionMax ?? 15;
+  const save = useMutation({
+    mutationFn: async () => {
+      const questions = text.split("\n").map(t => t.trim()).filter(Boolean);
+      const r = await fetch("/api/tprm/custom-questions", { method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ questions }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Kaydedilemedi");
+    },
+    onSuccess: () => { toast({ title: "Özel sorular kaydedildi", description: "Yeni gönderilen anketlerde tedarikçiye sorulur." }); qc.invalidateQueries({ queryKey: ["tprm-settings"] }); setOpen(false); },
+    onError: (e) => toast({ title: "Hata", description: (e as Error).message, variant: "destructive" }),
+  });
+  return (
+    <>
+      <Button size="sm" variant="outline" className="gap-1.5" onClick={() => { setText((data?.customQuestions ?? []).map(q => q.text).join("\n")); setOpen(true); }}>
+        <ClipboardList className="h-4 w-4" /> Özel Sorular
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Ankete özel sorular</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Her satıra bir soru yazın (en fazla {max}). Tedarikçi bu soruları standart sorularla birlikte Evet / Kısmen / Hayır olarak yanıtlar.
+            Yanıtlar raporda görünür; kıyaslanabilir kalması için beyan puanına katılmaz.
+          </p>
+          <textarea
+            className="w-full min-h-[160px] rounded-md border border-input bg-transparent px-3 py-2 text-sm"
+            value={text}
+            onChange={e => setText(e.target.value)}
+            placeholder={"Ör. Hizmet verdiğiniz veri merkezi Türkiye'de mi?\nBankacılık düzenlemelerine uygun dış hizmet sözleşmesi imzalamaya hazır mısınız?"}
+          />
           <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending}>Kaydet</Button></DialogFooter>
         </DialogContent>
       </Dialog>
@@ -448,6 +508,25 @@ function VendorQuestionnairePanel({ vendorId }: { vendorId: number }) {
   );
 }
 
+/** Paket açıksa indirme bağlantısı, değilse fiyat sayfasına giden kilitli düğme. */
+function LockableLink({ feature, allowed, href, title, children }: { feature: TprmFeature; allowed: boolean; href: string; title?: string; children: React.ReactNode }) {
+  if (allowed) {
+    return (
+      <Button asChild size="sm" variant="outline" className="gap-1.5">
+        <a href={href} title={title}>{children}</a>
+      </Button>
+    );
+  }
+  return (
+    <Button asChild size="sm" variant="outline" className="gap-1.5 opacity-60">
+      <a href="/fiyatlar" title={`${FEATURE_PLAN_LABEL[feature]} ve üzeri paketlerde kullanılabilir`}>
+        {children}
+        <Lock className="h-3 w-3" />
+      </a>
+    </Button>
+  );
+}
+
 function ScoreBar({ score, grade, insufficient }: { score: number | null; grade?: string; insufficient?: boolean }) {
   if (insufficient) return <span className="text-xs text-amber-400">Domaine ulaşılamadı — alan adını kontrol edin</span>;
   if (score === null) return <span className="text-xs text-muted-foreground">Taranıyor...</span>;
@@ -513,12 +592,13 @@ export default function TedarikciPortfoyu() {
   const vendors = allRows.filter(v => !v.isOwn);
   const ownDomains = allRows.filter(v => v.isOwn);
 
-  const { data: planInfo } = useQuery<{ plan: string | null; limit: number | null; used: number }>({
-    queryKey: ["tprm-plan", email, vendors.length],
-    queryFn: () => fetch("/api/tprm/plan", { credentials: "include" }).then(r => r.json()),
-    enabled: !!email,
-  });
+  const planQuery = useTprmPlan(!!email);
+  const planInfo = planQuery.data;
+  // Kullanılan tedarikçi sayısı eklemede/silmede değişir.
+  useEffect(() => { if (email) void planQuery.refetch(); }, [email, vendors.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const atLimit = planInfo?.limit != null && planInfo.used >= planInfo.limit;
+  // Paket bilgisi gelene kadar açık say; sunucu yine de paket dışı istekleri reddeder.
+  const can = (f: TprmFeature) => (planInfo ? !!planInfo.features?.[f] : true);
 
   const addMutation = useMutation({
     mutationFn: async () => {
@@ -757,7 +837,7 @@ export default function TedarikciPortfoyu() {
       <FourthPartyCard />
 
       {/* Başlık */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-foreground">Tedarikçi Portföyü</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
@@ -771,36 +851,40 @@ export default function TedarikciPortfoyu() {
           })()}
           {planInfo && planInfo.limit != null && (
             <p className={`text-xs mt-1 ${atLimit ? "text-amber-400" : "text-muted-foreground"}`}>
-              {planInfo.used} / {planInfo.limit} tedarikçi kullanılıyor
+              {planInfo.planLabel} paketi · {planInfo.used} / {planInfo.limit} tedarikçi kullanılıyor
               {" · "}
               <a href="/fiyatlar" className="text-primary hover:underline">{atLimit ? "Paketi yükselt" : "Paketler"}</a>
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {vendors.length > 0 && (
             <NotifySettingsButton />
           )}
+          {can("customQuestions") && <CustomQuestionsButton />}
           {vendors.length > 0 && (
-            <Button asChild size="sm" variant="outline" className="gap-1.5">
-              <a href="/api/tprm/vendors/report.pdf">
-                <FileText className="h-4 w-4" />
-                Yönetim Raporu (PDF)
-              </a>
-            </Button>
+            <LockableLink feature="portfolioReport" allowed={can("portfolioReport")} href="/api/tprm/vendors/report.pdf">
+              <FileText className="h-4 w-4" />
+              Yönetim Raporu (PDF)
+            </LockableLink>
           )}
           {vendors.length > 0 && (
-            <Button asChild size="sm" variant="outline" className="gap-1.5">
-              <a href="/api/tprm/vendors/export.csv" title="Portföyü, kritikliği ve yıllık doğrulama durumunu CSV olarak indirin">
-                <Download className="h-4 w-4" />
-                Dışa Aktar (CSV)
-              </a>
-            </Button>
+            <LockableLink feature="portfolioReport" allowed={can("portfolioReport")} href="/api/tprm/vendors/export.csv" title="Portföyü, kritikliği ve yıllık doğrulama durumunu CSV olarak indirin">
+              <Download className="h-4 w-4" />
+              Dışa Aktar (CSV)
+            </LockableLink>
           )}
-          <Button onClick={() => { resetBulk(); setBulkOpen(true); }} size="sm" variant="outline" className="gap-1.5">
-            <Upload className="h-4 w-4" />
-            CSV Yükle
-          </Button>
+          {can("bulkUpload") ? (
+            <Button onClick={() => { resetBulk(); setBulkOpen(true); }} size="sm" variant="outline" className="gap-1.5">
+              <Upload className="h-4 w-4" />
+              CSV Yükle
+            </Button>
+          ) : (
+            <LockableLink feature="bulkUpload" allowed={false} href="/fiyatlar">
+              <Upload className="h-4 w-4" />
+              CSV Yükle
+            </LockableLink>
+          )}
           <Button onClick={() => setAddOpen(true)} size="sm" className="gap-1.5">
             <Plus className="h-4 w-4" />
             Tedarikçi Ekle
@@ -1008,7 +1092,7 @@ export default function TedarikciPortfoyu() {
                           <Shield className="h-3.5 w-3.5" />
                         </Button>
                       )}
-                      {v.lastScanData?.scanId && !v.lastScanData?.score?.insufficientData && (
+                      {can("vendorReport") && v.lastScanData?.scanId && !v.lastScanData?.score?.insufficientData && (
                         <Button
                           variant="ghost" size="icon" className="h-7 w-7"
                           title="Tedarikçi raporu (PDF) — yalnızca bu tedarikçiye iletebileceğiniz rapor"
@@ -1027,13 +1111,13 @@ export default function TedarikciPortfoyu() {
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${isRescanning ? "animate-spin" : ""}`} />
                       </Button>
-                      <Button
+                      {can("remediation") && <Button
                         variant="ghost" size="icon" className="h-7 w-7"
                         title="Yıllık doğrulamayı işaretle (skoru, anket yanıtını ve kanıtları kontrol ettiyseniz)"
                         onClick={() => { setVerifyFor({ id: v.id, name: v.supplierName || v.supplierDomain }); setVerifyType(""); setVerifyUntil(""); setVerifyNote(""); setVerifyErr(""); }}
                       >
                         <BadgeCheck className="h-3.5 w-3.5" />
-                      </Button>
+                      </Button>}
                       <Button
                         variant="ghost" size="icon" className="h-7 w-7"
                         title="Tedarikçiyi sil"
@@ -1076,7 +1160,7 @@ export default function TedarikciPortfoyu() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        {can("questionnaire") ? <div className="flex items-center gap-2">
                           {v.questionnaireToken && (
                             <Button
                               variant="outline" size="sm" className="h-7 text-xs gap-1"
@@ -1097,12 +1181,16 @@ export default function TedarikciPortfoyu() {
                             <ClipboardList className="h-3 w-3" />
                             {v.questionnaireStatus === "none" ? "Anket Gönder" : "Yeni Anket"}
                           </Button>
-                        </div>
+                        </div> : (
+                          <span className="text-[11px] text-muted-foreground">{FEATURE_PLAN_LABEL.questionnaire} paketinden itibaren · <a href="/fiyatlar" className="text-primary hover:underline">Paketler</a></span>
+                        )}
                       </div>
 
                       {/* Tedarikçi beyanı (anket) — tarama skoruyla birleştirilmez */}
                       {v.questionnaireStatus === "completed" && <VendorQuestionnairePanel vendorId={v.id} />}
-                      <VendorActionPlan vendorId={v.id} />
+                      <PlanGate feature="remediation" label="Aksiyon planı, iyileştirme takibi, kanıt belgeleri ve kabul/ret kararı">
+                        <VendorActionPlan vendorId={v.id} />
+                      </PlanGate>
                       <VendorConsentPanel vendorId={v.id} />
                       <VendorSupplierActions vendor={v} />
 

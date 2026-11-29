@@ -41,23 +41,23 @@ export default function Kurumsal() {
   ];
 
   const FEATURES = lang === "en" ? [
-    "500+ suppliers in one portfolio",
+    "Up to 300 suppliers (more on request)",
     "Everything in Professional",
+    "Onboarding service: we classify and load your supplier list",
+    "Management report mapped to Law 7545 / BDDK outsourcing rules",
+    "Daily scans for critical suppliers",
+    "Custom questions in the supplier questionnaire",
     "Risk Score API access",
-    "Critical finding and risk escalation alerts",
-    "Supplier self-assessment questionnaire",
-    "Portfolio PDF report (KVKK / Law 7545)",
-    "Sector benchmark and percentile",
-    "Custom contract and SLA",
+    "Quarterly risk review with management, custom contract and SLA",
   ] : [
-    "500+ tedarikçilik portföy",
+    "300 tedarikçiye kadar (fazlası teklifle)",
     "Profesyonel paketteki her şey",
+    "Kurulum hizmeti: tedarikçi listeniz sınıflandırılıp yüklenir",
+    "7545 / BDDK dış hizmet eşleştirmeli yönetim raporu",
+    "Kritik tedarikçilerde günlük tarama",
+    "Ankete müşteriye özel sorular",
     "Risk Skoru API erişimi",
-    "Kritik bulgu ve risk artışı uyarıları",
-    "Tedarikçi öz-değerlendirme anketi",
-    "Portföy PDF raporu (KVKK / 7545)",
-    "Sektör kıyaslaması ve yüzdelik dilim",
-    "Özel sözleşme ve SLA",
+    "Üç aylık yönetim toplantısı, özel sözleşme ve SLA",
   ];
 
   const TIMELINE = lang === "en" ? [

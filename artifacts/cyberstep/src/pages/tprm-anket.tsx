@@ -35,6 +35,8 @@ interface QuestionnaireData {
   report?: { score: number; grade: string; risk: string; scannedAt: string | null; actions: Array<{ oncelik: number; aksiyon: string; neden: string }> } | null;
   previousAnswers?: Array<{ questionId: number; answer: AnswerValue }>;
   contradictions?: Array<{ questionId: number; text: string; beyan: string; bulgu: string }>;
+  /** Müşterinin paketi kanıt belgesi yüklemeyi içeriyorsa true. */
+  evidenceEnabled?: boolean;
 }
 
 interface SubmitResult {
@@ -375,7 +377,7 @@ export default function TprmAnket() {
             </Card>
           )}
 
-          <Card className="mt-6">
+          {data.evidenceEnabled !== false && <Card className="mt-6">
             <CardContent className="p-4 space-y-2">
               <p className="text-sm font-medium">Kanıt belgesi (isteğe bağlı)</p>
               <p className="text-xs text-muted-foreground">ISO 27001 sertifikası, sızma testi özeti gibi belgeleri ekleyebilirsiniz (PDF/PNG/JPG, en fazla 5 dosya, her biri 3 MB). Müşteriniz görür; doğrulanmamış beyan olarak saklanır.</p>
@@ -388,7 +390,7 @@ export default function TprmAnket() {
               {evFiles.map((f, i) => <p key={i} className="text-xs text-emerald-400">✓ {f.name}</p>)}
               {evError && <p className="text-xs text-red-400">{evError}</p>}
             </CardContent>
-          </Card>
+          </Card>}
 
           {submitError && (
             <div className="mt-4 rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-red-400 text-sm flex items-start gap-2">

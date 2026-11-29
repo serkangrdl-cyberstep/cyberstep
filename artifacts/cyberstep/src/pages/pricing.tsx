@@ -136,12 +136,12 @@ export default function Pricing() {
                     <>
                       <p className="text-2xl font-bold">
                         {p.fromPrice && <span className="text-sm font-normal text-muted-foreground">{en ? "From " : ""}</span>}
-                        {fmt(p.yearlyTry)} TL{p.fromPrice && !en ? "'den başlayan" : ""} <span className="text-sm font-normal text-muted-foreground">/ {en ? "year" : "yıl"}</span>
+                        {fmt(p.yearlyTry)} TL{p.fromPrice && !en ? "'den başlayan" : ""} <span className="text-sm font-normal text-muted-foreground">{en ? "+ VAT / year" : "+ KDV / yıl"}</span>
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {p.fromPrice
                           ? (en ? "Final price depends on supplier count and scope; annual contract" : "Nihai fiyat tedarikçi sayısı ve kapsama göre belirlenir; yıllık sözleşme")
-                          : (en ? `≈ ${fmt(Math.round(p.yearlyTry / 12))} TL / month, billed annually` : `Aylık ≈ ${fmt(Math.round(p.yearlyTry / 12))} TL, yıllık faturalandırılır`)}
+                          : (en ? `≈ ${fmt(Math.round(p.yearlyTry / 12))} TL + VAT / month, billed annually` : `Aylık ≈ ${fmt(Math.round(p.yearlyTry / 12))} TL + KDV, yıllık faturalandırılır`)}
                       </p>
                     </>
                   )}

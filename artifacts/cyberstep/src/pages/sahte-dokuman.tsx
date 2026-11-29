@@ -167,13 +167,13 @@ export default function SahteDokulmanPage() {
             <div className="mt-8 grid grid-cols-2 gap-4">
               <Card className="border-amber-500/20 bg-amber-950/10">
                 <CardContent className="p-4 text-center">
-                  <p className="text-2xl font-bold text-amber-400">49 TL</p>
+                  <p className="text-2xl font-bold text-amber-400">49 TL + KDV</p>
                   <p className="text-sm text-muted-foreground">Tek tarama</p>
                 </CardContent>
               </Card>
               <Card className="border-amber-500/30 bg-amber-950/20">
                 <CardContent className="p-4 text-center">
-                  <p className="text-2xl font-bold text-amber-400">490 TL/ay</p>
+                  <p className="text-2xl font-bold text-amber-400">490 TL + KDV / ay</p>
                   <p className="text-sm text-muted-foreground">100 tarama / ay</p>
                 </CardContent>
               </Card>

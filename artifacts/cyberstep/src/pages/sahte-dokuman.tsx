@@ -117,10 +117,9 @@ export default function SahteDokulmanPage() {
           <h1 className="text-3xl sm:text-4xl font-bold text-white mb-4">
             {lang === "en" ? <>Invoice, Contract, ID<br /><span className="text-amber-400">Real or Fake?</span></> : <>Fatura, Sözleşme, Kimlik<br /><span className="text-amber-400">Gerçek mi, Sahte mi?</span></>}
           </h1>
-          <p className="text-amber-100/80 text-base mb-2">
+          <p className="text-amber-100/80 text-base">
             Yapay zeka ile üretilmiş veya manipüle edilmiş belgeleri saniyeler içinde tespit edin.
           </p>
-          <p className="text-amber-200/50 text-sm">Muhasebe firması ayda 200 fatura tarıyorsa: 9.800 TL gelir. Maliyet: Hive API ~100 USD/ay.</p>
         </div>
       </div>
 

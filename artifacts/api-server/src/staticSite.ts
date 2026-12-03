@@ -10,6 +10,89 @@ import path from "node:path";
 import fs from "node:fs";
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { logger } from "./lib/logger";
+import { db, blogPostsTable } from "@workspace/db";
+import { and, eq } from "drizzle-orm";
+import { injectHead, clampDescription, blogCoverUrl, canonicalPath, SITE_BASE_URL, type HeadMeta } from "./lib/seoHead";
+
+type MetaResolver = (req: Request) => Promise<HeadMeta | null>;
+
+/**
+ * Site sayfaları için sunucu tarafı meta. Her sayfa en azından kendi canonical
+ * adresini alır (önceden hepsi "/" gösteriyordu); blog yazıları başlık, açıklama,
+ * kapak görseli ve Article JSON-LD'yi ilk HTML'de taşır.
+ */
+const siteMetaResolver: MetaResolver = async (req) => {
+  const path = canonicalPath(req.path);
+  const m = /^\/blog\/([^/]+)$/.exec(path);
+  if (!m) return { path };
+
+  let slug: string;
+  try { slug = decodeURIComponent(m[1]!); } catch { return { path }; }
+  const [post] = await db
+    .select({
+      title: blogPostsTable.title,
+      slug: blogPostsTable.slug,
+      excerpt: blogPostsTable.excerpt,
+      seoTitle: blogPostsTable.seoTitle,
+      metaDescription: blogPostsTable.metaDescription,
+      seoTags: blogPostsTable.seoTags,
+      authorName: blogPostsTable.authorName,
+      publishedAt: blogPostsTable.publishedAt,
+      updatedAt: blogPostsTable.updatedAt,
+      hasCover: blogPostsTable.coverImageBase64,
+    })
+    .from(blogPostsTable)
+    .where(and(eq(blogPostsTable.slug, slug), eq(blogPostsTable.status, "published")));
+  if (!post) return { path };
+
+  const url = `${SITE_BASE_URL}/blog/${post.slug}`;
+  const title = post.seoTitle?.trim() || post.title;
+  const description = clampDescription(post.metaDescription?.trim() || post.excerpt);
+  const image = post.hasCover ? blogCoverUrl(post.slug) : `${SITE_BASE_URL}/opengraph.jpg`;
+  const published = post.publishedAt ? new Date(post.publishedAt).toISOString() : undefined;
+  const modified = post.updatedAt ? new Date(post.updatedAt).toISOString() : published;
+
+  return {
+    path: `/blog/${post.slug}`,
+    title,
+    description,
+    image,
+    imageAlt: post.title,
+    ogType: "article",
+    publishedTime: published,
+    modifiedTime: modified,
+    jsonLd: [
+      {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        headline: post.title.slice(0, 110),
+        description,
+        image: [image],
+        datePublished: published,
+        dateModified: modified,
+        inLanguage: "tr-TR",
+        keywords: post.seoTags?.length ? post.seoTags.join(", ") : undefined,
+        mainEntityOfPage: { "@type": "WebPage", "@id": url },
+        url,
+        author: { "@type": "Organization", name: post.authorName || "CyberStep.io", url: SITE_BASE_URL },
+        publisher: {
+          "@type": "Organization",
+          name: "CyberStep.io",
+          logo: { "@type": "ImageObject", url: `${SITE_BASE_URL}/favicon.svg` },
+        },
+      },
+      {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "Ana sayfa", item: `${SITE_BASE_URL}/` },
+          { "@type": "ListItem", position: 2, name: "Blog", item: `${SITE_BASE_URL}/blog` },
+          { "@type": "ListItem", position: 3, name: post.title, item: url },
+        ],
+      },
+    ],
+  };
+};
 
 // Site ve panel için ayrı CSP: API'nin "her şeyi yasakla" CSP'si HTML sayfalarını bozar.
 const SITE_CSP = [
@@ -33,7 +116,7 @@ function siteHeaders(_req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-function mountSpa(app: Express, urlPrefix: string, dir: string) {
+function mountSpa(app: Express, urlPrefix: string, dir: string, resolveMeta?: MetaResolver) {
   const indexHtml = path.join(dir, "index.html");
   if (!fs.existsSync(indexHtml)) {
     logger.warn({ dir }, "Statik site klasörü bulunamadı, atlanıyor");
@@ -48,6 +131,8 @@ function mountSpa(app: Express, urlPrefix: string, dir: string) {
       }
     },
   }));
+  // index.html bir kez okunur (build sonrası değişmez)
+  const indexTemplate = resolveMeta ? fs.readFileSync(indexHtml, "utf8") : "";
   // SPA geri dönüşü: bu önekteki bilinmeyen GET/HEAD istekleri index.html'e.
   // (Express 5'te "*" yol deseni geçersiz; ara katmanla yapılır.)
   const prefix = urlPrefix === "/" ? "" : urlPrefix;
@@ -57,7 +142,11 @@ function mountSpa(app: Express, urlPrefix: string, dir: string) {
     if (prefix && req.path !== prefix && !req.path.startsWith(prefix + "/")) return next();
     siteHeaders(req, res, () => {
       res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(indexHtml);
+      if (!resolveMeta) { res.sendFile(indexHtml); return; }
+      resolveMeta(req)
+        .then(meta => meta ? injectHead(indexTemplate, meta) : indexTemplate)
+        .catch(err => { logger.warn({ err, path: req.path }, "SEO meta üretilemedi, varsayılan HTML"); return indexTemplate; })
+        .then(html => { res.type("html").send(html); });
     });
   });
   return true;
@@ -77,6 +166,6 @@ export function mountStaticSite(app: Express): void {
   });
   // Sıra önemli: önce /digest (panel), sonra / (site)
   const panel = mountSpa(app, "/digest", path.join(root, "artifacts/digest-admin/dist/public"));
-  const site = mountSpa(app, "/", path.join(root, "artifacts/cyberstep/dist/public"));
+  const site = mountSpa(app, "/", path.join(root, "artifacts/cyberstep/dist/public"), siteMetaResolver);
   logger.info({ root, panel, site }, "Statik site sunumu etkin (SERVE_STATIC=true)");
 }

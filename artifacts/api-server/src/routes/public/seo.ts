@@ -1,12 +1,11 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { blogPostsTable } from "@workspace/db";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and } from "drizzle-orm";
 import { logger } from "../../lib/logger";
+import { SITE_BASE_URL as BASE_URL, parseDataUrl } from "../../lib/seoHead";
 
 const router = Router();
-
-const BASE_URL = process.env["SITE_BASE_URL"] ?? "https://cyberstep.io";
 
 router.get("/robots.txt", (_req, res) => {
   // Not: /robots.txt ve /sitemap.xml bu API'den sunulur (artifact.toml); public/ altındaki dosyalar kullanılmaz.
@@ -34,14 +33,17 @@ Sitemap: ${BASE_URL}/sitemap.xml
   );
 });
 
-router.get("/sitemap.xml", async (_req, res) => {
-  try {
+/**
+ * Tek sitemap üreticisi. /sitemap.xml ve eski /api/public/sitemap.xml (Search Console'a
+ * ikisi de gönderilmiş) aynı içeriği verir; böylece iki liste birbirinden kopmaz.
+ */
+export async function buildSitemapXml(): Promise<string> {
     const posts = await db
-      .select({ slug: blogPostsTable.slug, publishedAt: blogPostsTable.publishedAt })
+      .select({ slug: blogPostsTable.slug, publishedAt: blogPostsTable.publishedAt, updatedAt: blogPostsTable.updatedAt })
       .from(blogPostsTable)
       .where(eq(blogPostsTable.status, "published"))
       .orderBy(desc(blogPostsTable.publishedAt))
-      .limit(200);
+      .limit(1000);
 
     type SitemapEntry = { url: string; priority: string; changefreq: string; lastmod?: string };
 
@@ -71,18 +73,26 @@ router.get("/sitemap.xml", async (_req, res) => {
       { url: "/blog",                      priority: "0.8", changefreq: "daily"   },
       { url: "/haberler",                  priority: "0.7", changefreq: "daily"   },
       { url: "/bulten/arsiv",              priority: "0.5", changefreq: "weekly"  },
+      // Yasal sayfalar
+      { url: "/kvkk",                      priority: "0.3", changefreq: "yearly"  },
+      { url: "/gizlilik-politikasi",       priority: "0.3", changefreq: "yearly"  },
+      { url: "/kullanim-kosullari",        priority: "0.3", changefreq: "yearly"  },
+      { url: "/cerez-politikasi",          priority: "0.3", changefreq: "yearly"  },
     ];
 
     const blogUrls: SitemapEntry[] = posts.map(p => ({
       url: `/blog/${p.slug}`,
       priority: "0.7",
       changefreq: "monthly",
-      lastmod: p.publishedAt ? new Date(p.publishedAt).toISOString().slice(0, 10) : undefined,
+      lastmod: (() => {
+        const d = [p.updatedAt, p.publishedAt].filter(Boolean).map(x => new Date(x as Date).getTime());
+        return d.length ? new Date(Math.max(...d)).toISOString().slice(0, 10) : undefined;
+      })(),
     }));
 
     const allUrls: SitemapEntry[] = [...staticPages, ...blogUrls];
 
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+    return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${allUrls.map(u => `  <url>
     <loc>${BASE_URL}${u.url}</loc>
@@ -91,11 +101,37 @@ ${allUrls.map(u => `  <url>
     <priority>${u.priority}</priority>
   </url>`).join("\n")}
 </urlset>`;
+}
 
+router.get("/sitemap.xml", async (_req, res) => {
+  try {
+    const xml = await buildSitemapXml();
+    res.set("Cache-Control", "public, max-age=3600");
     res.type("application/xml").send(xml);
   } catch (err) {
     logger.error({ err }, "Sitemap generation failed");
     res.status(500).send("Sitemap üretilemedi");
+  }
+});
+
+// Blog kapak görseli: veritabanında data URL olarak duruyor; og:image ve JSON-LD
+// için gerçek bir adres gerekiyor (sosyal ağ botları data: URL okumaz).
+router.get("/api/public/blog-cover/:slug", async (req, res) => {
+  try {
+    const lang = req.query["lang"] === "en" ? "en" : "tr";
+    const [row] = await db
+      .select({ tr: blogPostsTable.coverImageBase64, en: blogPostsTable.coverImageEnBase64 })
+      .from(blogPostsTable)
+      .where(and(eq(blogPostsTable.slug, String(req.params.slug)), eq(blogPostsTable.status, "published")));
+    const img = parseDataUrl(lang === "en" ? (row?.en ?? row?.tr) : row?.tr);
+    if (!img) { res.status(404).end(); return; }
+    res.setHeader("Content-Type", img.mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.removeHeader("Cross-Origin-Resource-Policy");
+    res.send(img.buffer);
+  } catch (err) {
+    logger.error({ err }, "Blog kapak görseli sunulamadı");
+    res.status(500).end();
   }
 });
 

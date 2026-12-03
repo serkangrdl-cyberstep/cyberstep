@@ -76,10 +76,20 @@ export function usePageMeta({
 
     setMeta("twitter:title", fullTitle);
 
-    if (ogImage) {
-      setMeta("og:image", ogImage, "property");
-      setMeta("twitter:image", ogImage);
-      setMeta("twitter:card", "summary_large_image");
+    // Görsel verilmeyen sayfada önceki sayfanın (ör. blog kapağı) görseli kalmasın
+    const image = ogImage ?? `${BASE_URL}/opengraph.jpg`;
+    setMeta("og:image", image, "property");
+    setMeta("twitter:image", image);
+    setMeta("twitter:card", "summary_large_image");
+
+    // Sunucunun ilk HTML'e koyduğu sayfaya özel JSON-LD ve article:* etiketleri,
+    // SPA içinde başka sayfaya geçince eskimiş olur; istemci kendi verisini yazar.
+    const here = window.location.pathname.replace(/\/+$/, "") || "/";
+    document.querySelectorAll<HTMLScriptElement>("script[data-ssr-path]").forEach(el => {
+      if (el.dataset.ssrPath !== here) el.remove();
+    });
+    if (ogType !== "article") {
+      document.querySelectorAll('meta[property^="article:"]').forEach(el => el.remove());
     }
 
     // Canonical URL

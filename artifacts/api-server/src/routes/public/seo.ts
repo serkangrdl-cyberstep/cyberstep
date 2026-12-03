@@ -4,6 +4,7 @@ import { blogPostsTable } from "@workspace/db";
 import { eq, desc, and } from "drizzle-orm";
 import { logger } from "../../lib/logger";
 import { SITE_BASE_URL as BASE_URL, parseDataUrl } from "../../lib/seoHead";
+import { svgToPng } from "../../lib/coverPng";
 
 const router = Router();
 
@@ -119,16 +120,28 @@ router.get("/sitemap.xml", async (_req, res) => {
 router.get("/api/public/blog-cover/:slug", async (req, res) => {
   try {
     const lang = req.query["lang"] === "en" ? "en" : "tr";
+    const slug = String(req.params.slug);
     const [row] = await db
-      .select({ tr: blogPostsTable.coverImageBase64, en: blogPostsTable.coverImageEnBase64 })
+      .select({ tr: blogPostsTable.coverImageBase64, en: blogPostsTable.coverImageEnBase64, updatedAt: blogPostsTable.updatedAt })
       .from(blogPostsTable)
-      .where(and(eq(blogPostsTable.slug, String(req.params.slug)), eq(blogPostsTable.status, "published")));
+      .where(and(eq(blogPostsTable.slug, slug), eq(blogPostsTable.status, "published")));
     const img = parseDataUrl(lang === "en" ? (row?.en ?? row?.tr) : row?.tr);
     if (!img) { res.status(404).end(); return; }
-    res.setHeader("Content-Type", img.mime);
+
+    // Sosyal ağlar og:image olarak SVG göstermiyor → PNG'ye çevir.
+    // ?format=svg ile orijinal SVG hâlâ alınabilir.
+    let body = img.buffer;
+    let mime = img.mime;
+    if (mime === "image/svg+xml" && req.query["format"] !== "svg") {
+      const version = row?.updatedAt ? new Date(row.updatedAt).getTime() : 0;
+      body = await svgToPng(img.buffer, `${slug}:${lang}:${version}`);
+      mime = "image/png";
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Content-Length", String(body.length));
     res.setHeader("Cache-Control", "public, max-age=86400");
     res.removeHeader("Cross-Origin-Resource-Policy");
-    res.send(img.buffer);
+    res.send(body);
   } catch (err) {
     logger.error({ err }, "Blog kapak görseli sunulamadı");
     res.status(500).end();

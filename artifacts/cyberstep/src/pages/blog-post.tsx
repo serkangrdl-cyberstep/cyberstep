@@ -87,6 +87,12 @@ interface BlogPost {
   coverImageEnBase64?: string | null;
   authorName: string;
   publishedAt: string | null;
+  updatedAt?: string | null;
+  seoTitle?: string | null;
+  seoTitleEn?: string | null;
+  metaDescription?: string | null;
+  metaDescriptionEn?: string | null;
+  seoTags?: string[] | null;
   refsJson?: { title: string; url: string }[] | null;
 }
 
@@ -182,20 +188,32 @@ function ShareButtons({ post, lang }: { post: BlogPost; lang: "tr" | "en" }) {
 }
 
 function BlogPostMeta({ post, lang }: { post: BlogPost | null | undefined; lang: "tr" | "en" }) {
-  const displayTitle = post ? ((lang === "en" && post.titleEn) ? post.titleEn : post.title) : "Blog";
-  const displayExcerpt = post ? ((lang === "en" && post.excerptEn) ? post.excerptEn : post.excerpt) : "";
+  const en = lang === "en";
+  const displayTitle = post ? ((en && post.titleEn) ? post.titleEn : post.title) : "Blog";
+  // Otopilotun ürettiği SEO başlığı/meta açıklama varsa onları kullan
+  const seoTitle = post ? ((en ? post.seoTitleEn : post.seoTitle)?.trim() || displayTitle) : "Blog";
+  const seoDescription = post
+    ? ((en ? post.metaDescriptionEn : post.metaDescription)?.trim() || ((en && post.excerptEn) ? post.excerptEn : post.excerpt))
+    : "";
+  // og:image için data: URL değil, gerçek adres (sosyal ağ botları data: okumaz)
+  const hasCover = !!((en && post?.coverImageEnBase64) || post?.coverImageBase64);
+  const coverUrl = post && hasCover
+    ? `https://cyberstep.io/api/public/blog-cover/${encodeURIComponent(post.slug)}${en ? "?lang=en" : ""}`
+    : undefined;
   usePageMeta({
-    title: displayTitle,
-    description: displayExcerpt,
-    ogImage: (lang === "en" && post?.coverImageEnBase64) || post?.coverImageBase64 || undefined,
+    title: seoTitle,
+    description: seoDescription,
+    ogImage: coverUrl,
     ogType: "article",
     canonicalPath: post ? `/blog/${post.slug}` : undefined,
     lang,
   });
 
-  // Article JSON-LD — Google zengin sonuçları için
+  // BlogPosting JSON-LD — Google zengin sonuçları için (sunucu da ilk HTML'de aynısını gönderir)
   useEffect(() => {
     if (!post) return;
+    // İlk yüklemede sunucu bu yazının JSON-LD'sini zaten koyduysa tekrar ekleme
+    if (document.querySelector(`script[data-ssr-path="/blog/${CSS.escape(post.slug)}"]`)) return;
     const id = "ld-json-article";
     let el = document.getElementById(id) as HTMLScriptElement | null;
     if (!el) {
@@ -204,16 +222,20 @@ function BlogPostMeta({ post, lang }: { post: BlogPost | null | undefined; lang:
       el.type = "application/ld+json";
       document.head.appendChild(el);
     }
-    const title = (lang === "en" && post.titleEn) ? post.titleEn : post.title;
-    const description = (lang === "en" && post.excerptEn) ? post.excerptEn : post.excerpt;
+    const url = `https://cyberstep.io/blog/${post.slug}`;
     el.textContent = JSON.stringify({
       "@context": "https://schema.org",
-      "@type": "Article",
-      "headline": title,
-      "description": description,
+      "@type": "BlogPosting",
+      "headline": displayTitle.slice(0, 110),
+      "description": seoDescription,
+      "image": [coverUrl ?? "https://cyberstep.io/opengraph.jpg"],
+      "datePublished": post.publishedAt ?? undefined,
+      "dateModified": post.updatedAt ?? post.publishedAt ?? undefined,
+      "keywords": post.seoTags?.length ? post.seoTags.join(", ") : undefined,
+      "mainEntityOfPage": { "@type": "WebPage", "@id": url },
       "author": {
         "@type": "Organization",
-        "name": "CyberStep.io",
+        "name": post.authorName || "CyberStep.io",
         "url": "https://cyberstep.io",
       },
       "publisher": {
@@ -221,12 +243,11 @@ function BlogPostMeta({ post, lang }: { post: BlogPost | null | undefined; lang:
         "name": "CyberStep.io",
         "logo": { "@type": "ImageObject", "url": "https://cyberstep.io/favicon.svg" },
       },
-      "image": (lang === "en" && post.coverImageEnBase64) || post.coverImageBase64 || "https://cyberstep.io/opengraph.jpg",
-      "url": `https://cyberstep.io/blog/${post.slug}`,
-      "inLanguage": lang === "en" ? "en-US" : "tr-TR",
+      "url": url,
+      "inLanguage": en ? "en-US" : "tr-TR",
     });
     return () => { el?.remove(); };
-  }, [post, lang]);
+  }, [post, lang, displayTitle, seoDescription, coverUrl, en]);
 
   return null;
 }

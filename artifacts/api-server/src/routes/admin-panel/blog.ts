@@ -1,4 +1,5 @@
 import { prepareBlogContent } from "../../services/blogHtml";
+import { buildSitemapXml } from "../public/seo";
 import { Router } from "express";
 import type { Request, Response } from "express";
 import { db } from "@workspace/db";
@@ -598,74 +599,18 @@ router.patch("/admin-panel/blog-calendar/:id/status", requireAdmin, async (req: 
   }
 });
 
-// ─── Dinamik Sitemap ────────────────────────────────────────────────────────────
-
+// ─── Eski sitemap adresi ────────────────────────────────────────────────────────
+// Search Console'da hâlâ kayıtlı; /sitemap.xml ile birebir aynı içeriği verir.
 router.get("/public/sitemap.xml", async (_req, res) => {
-  const BASE_URL = "https://cyberstep.io";
-  const today = new Date().toISOString().split("T")[0];
-
-  const staticPages = [
-    { url: "/", priority: "1.0", changefreq: "weekly" },
-    { url: "/tedarik-zinciri", priority: "0.9", changefreq: "monthly" },
-    { url: "/fiyatlar", priority: "0.9", changefreq: "weekly" },
-    { url: "/domain-tarama", priority: "0.9", changefreq: "monthly" },
-    { url: "/skor-api", priority: "0.7", changefreq: "monthly" },
-    { url: "/sektor-raporu", priority: "0.7", changefreq: "monthly" },
-    { url: "/guven-rozeti", priority: "0.7", changefreq: "monthly" },
-    { url: "/tedarikci-onboarding", priority: "0.7", changefreq: "monthly" },
-    { url: "/metodoloji", priority: "0.7", changefreq: "monthly" },
-    { url: "/blog", priority: "0.8", changefreq: "daily" },
-    { url: "/haberler", priority: "0.7", changefreq: "daily" },
-    { url: "/araclar", priority: "0.6", changefreq: "monthly" },
-    { url: "/araclar/dmarc-kontrol", priority: "0.6", changefreq: "monthly" },
-    { url: "/araclar/ssl-kontrol", priority: "0.6", changefreq: "monthly" },
-    { url: "/hakkimizda", priority: "0.7", changefreq: "monthly" },
-    { url: "/iletisim", priority: "0.7", changefreq: "monthly" },
-    { url: "/kvkk", priority: "0.3", changefreq: "yearly" },
-    { url: "/gizlilik-politikasi", priority: "0.3", changefreq: "yearly" },
-    { url: "/kullanim-kosullari", priority: "0.3", changefreq: "yearly" },
-    { url: "/cerez-politikasi", priority: "0.3", changefreq: "yearly" },
-  ];
-
-  // Blog yazılarını DB'den çek
-  let blogPages: { url: string; lastmod: string; priority: string; changefreq: string }[] = [];
   try {
-    const blogs = await db
-      .select({ slug: blogPostsTable.slug, publishedAt: blogPostsTable.publishedAt })
-      .from(blogPostsTable)
-      .where(eq(blogPostsTable.status, "published"))
-      .orderBy(desc(blogPostsTable.publishedAt));
-    blogPages = blogs.map(b => ({
-      url: `/blog/${b.slug}`,
-      lastmod: b.publishedAt ? new Date(b.publishedAt).toISOString().split("T")[0] : today,
-      priority: "0.7",
-      changefreq: "monthly",
-    }));
-  } catch {
-    // DB hatasında statik sayfalarla devam et
+    const xml = await buildSitemapXml();
+    res.set("Content-Type", "application/xml");
+    res.set("Cache-Control", "public, max-age=3600");
+    res.send(xml);
+  } catch (err) {
+    logger.error({ err }, "Sitemap üretilemedi (eski adres)");
+    res.status(500).send("Sitemap üretilemedi");
   }
-
-  const allPages = [
-    ...staticPages.map(p => ({ ...p, lastmod: today })),
-    ...blogPages,
-  ];
-
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
-${allPages.map(p => `  <url>
-    <loc>${BASE_URL}${p.url}</loc>
-    <lastmod>${p.lastmod}</lastmod>
-    <xhtml:link rel="alternate" hreflang="tr" href="${BASE_URL}${p.url}"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="${BASE_URL}${p.url}"/>
-    <changefreq>${p.changefreq}</changefreq>
-    <priority>${p.priority}</priority>
-  </url>`).join("\n")}
-</urlset>`;
-
-  res.set("Content-Type", "application/xml");
-  res.set("Cache-Control", "public, max-age=3600");
-  res.send(xml);
 });
 
 export default router;

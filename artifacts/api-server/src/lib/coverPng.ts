@@ -8,7 +8,23 @@
  * karakterleri kapsar).
  */
 
+import fs from "node:fs";
+import { logger } from "./logger";
+
 const OUT_WIDTH = 1200;
+
+// node:*-slim imajında fontconfig (/etc/fonts) yok; resvg'nin sistem fontu taraması
+// bu yüzden hiçbir font bulamıyor ve yazılar boş çıkıyor. Font klasörleri açıkça verilir.
+const FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts"].filter(d => fs.existsSync(d));
+if (!FONT_DIRS.length) logger.warn("SVG→PNG: font klasörü bulunamadı, görsellerdeki yazılar boş çıkabilir");
+
+/** resvg için ortak font ayarı (kapaklar, paylaşım görselleri). */
+export const RESVG_FONT_OPTIONS = {
+  loadSystemFonts: true,
+  fontDirs: FONT_DIRS,
+  defaultFontFamily: "DejaVu Sans",
+  sansSerifFamily: "DejaVu Sans",
+};
 const CACHE_MAX = 60;
 const cache = new Map<string, Buffer>();
 
@@ -25,11 +41,7 @@ export async function svgToPng(svg: Buffer | string, cacheKey?: string): Promise
   const { Resvg } = await import("@resvg/resvg-js");
   const resvg = new Resvg(typeof svg === "string" ? svg : svg.toString("utf8"), {
     fitTo: { mode: "width", value: OUT_WIDTH },
-    font: {
-      loadSystemFonts: true,
-      defaultFontFamily: "DejaVu Sans",
-      sansSerifFamily: "DejaVu Sans",
-    },
+    font: RESVG_FONT_OPTIONS,
   });
   const png = Buffer.from(resvg.render().asPng());
   if (cacheKey) {

@@ -129,7 +129,8 @@ router.get("/public/result/:token/og-image.png", ogImageLimiter, async (req: Req
 
   try {
     const { Resvg } = await import("@resvg/resvg-js");
-    const resvg = new Resvg(svg, { font: { loadSystemFonts: false } });
+    const { RESVG_FONT_OPTIONS } = await import("../lib/coverPng");
+    const resvg = new Resvg(svg, { font: RESVG_FONT_OPTIONS });
     const rendered = resvg.render();
     const png = rendered.asPng();
     res.set("Content-Type", "image/png");
